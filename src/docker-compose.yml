@@ -1,0 +1,51 @@
+# Без version: в Docker Compose v2 (команда `docker compose`) поле `version`
+# устарело и игнорируется - формат всегда читается как актуальный
+
+services:
+  # Сервис 1 - наше приложение из Части 5: FastCGI-сервер + nginx на порту 81
+  server:
+    build:                      # собирается из локального Dockerfile (образ из Части 5)
+      context: .
+      dockerfile: Dockerfile
+    image: web-server:v1
+    container_name: web-server
+    # Политика перезапуска: пересоздать контейнер после сбоя или ребута
+    restart: unless-stopped
+    # Сервис работает только внутри сети
+    networks:
+      - internal
+    sysctls:
+      # Сдвигаем нижнюю границу "привилегированных" портов до 81
+      # Это альтернатива setcap из Dockerfile (setcap остаётся запасным вариантом)
+      - net.ipv4.ip_unprivileged_port_start=81
+
+  # Сервис 2 - nginx-прокси: отдаёт наружу порт 8080 и шлёт всё на 81 сервера
+  nginx:
+    image: nginx:latest
+    container_name: nginx-proxy
+    restart: unless-stopped
+    depends_on:
+      - server                 # стартует после того, как поднялся сервер
+    ports:
+      # Единственное окно наружу: localhost:80 (хост) → 8080 этого контейнера
+      - "80:8080"
+    volumes:
+      # Конфиг прокси монтируем в conf.d; nginx здесь не собирается - тянется из реестра
+      - ./nginx-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      # Прокси висит на двух сетях: internal - чтобы обращаться к серверу по имени
+      # (proxy_pass http://server:81), и обычной bridge - чтобы публикация порта
+      # 80:8080 работала (в internal-сети Docker не мапит порты на хост)
+      - internal
+      - proxy
+
+# Сеть "internal": у неё нет внешнего интерфейса (internal: true), поэтому наружу
+# не выходит ни один пакет. В ней живёт только приложение - контейнеры видят друг
+# друга по именам сервисов, но доступа извне и в интернет у сети нет.
+networks:
+  internal:
+    internal: true
+  # Bridge-сеть: через неё nginx-прокси публикует свой порт на хост.
+  # Прокси - единственная точка входа извне.
+  proxy:
+    driver: bridge
